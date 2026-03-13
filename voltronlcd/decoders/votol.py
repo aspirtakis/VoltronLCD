@@ -97,7 +97,10 @@ def parse_frame(data: bytes) -> VotolData:
         raise ValueError(f"Checksum mismatch: computed {data[22]:02X}")
 
     voltage = (data[5] * 256 + data[6]) / 10.0
-    current = (data[7] * 256 + data[8]) / 10.0
+    raw_current = data[7] * 256 + data[8]
+    if raw_current > 32767:
+        raw_current -= 65536
+    current = raw_current / 10.0
     rpm = data[14] * 256 + data[15]
     controller_temp = data[16] - 50
     external_temp = data[17] - 50

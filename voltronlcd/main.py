@@ -56,19 +56,22 @@ def main():
     # Auto-switch to camera on reverse gear
     _last_gear = {"value": "N"}
 
-    def on_fardriver_data(data):
-        camera.set_overlay(
-            voltage=data.voltage,
-            soc=data.soc,
-            speed=int(data.speed_kmh),
-        )
-        if data.gear == "R" and _last_gear["value"] != "R":
+    def _check_gear(gear, voltage=0.0, soc=0, speed=0):
+        camera.set_overlay(voltage=voltage, soc=soc, speed=speed)
+        if gear == "R" and _last_gear["value"] != "R":
             _show_camera(camera, dashboard)
-        elif data.gear != "R" and _last_gear["value"] == "R":
+        elif gear != "R" and _last_gear["value"] == "R":
             _show_dashboard(camera)
-        _last_gear["value"] = data.gear
+        _last_gear["value"] = gear
+
+    def on_fardriver_data(data):
+        _check_gear(data.gear, data.voltage, data.soc, int(data.speed_kmh))
+
+    def on_votol_data(data):
+        _check_gear(data.gear, data.voltage, data.soc, 0)
 
     fardriver.data_received.connect(on_fardriver_data)
+    votol.data_received.connect(on_votol_data)
 
     # Start decoders
     votol.start()

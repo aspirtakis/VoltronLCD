@@ -1,7 +1,7 @@
 """Configuration constants for VoltronLCD."""
 
 # --- VOTOL EM-150 Serial ---
-VOTOL_SERIAL_PORT = "/dev/ttyUSB0"
+VOTOL_SERIAL_PORT = "/dev/ttyAMA0"
 VOTOL_BAUD_RATE = 9600
 VOTOL_POLL_INTERVAL_MS = 200  # milliseconds between polls
 
