@@ -77,10 +77,6 @@ SCREEN_WIDTH = 800
 SCREEN_HEIGHT = 480
 REFRESH_RATE_MS = 200
 
-# --- Camera ---
-CAMERA_DEVICE = "/dev/video0"
-CAMERA_FPS = 15
-
 # --- VOTOL Fault Code Definitions ---
 VOTOL_FAULTS = {
     0:  "Identification error",
