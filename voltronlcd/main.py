@@ -14,7 +14,6 @@ from PyQt5.QtWidgets import QApplication
 
 from voltronlcd.gui.dashboard import Dashboard
 from voltronlcd.gui.camera import CameraView
-from voltronlcd.decoders.votol import VotolDecoder
 from voltronlcd.decoders.fardriver import FarDriverDecoder
 
 logging.basicConfig(
@@ -36,11 +35,6 @@ def main():
     camera = CameraView(parent=dashboard)
     camera.hide()
     camera.setGeometry(dashboard.rect())
-
-    # VOTOL decoder
-    votol = VotolDecoder()
-    votol.data_received.connect(dashboard.update_votol)
-    votol.connection_status.connect(dashboard.update_votol_status)
 
     # FarDriver decoder
     fardriver = FarDriverDecoder()
@@ -70,8 +64,7 @@ def main():
 
     fardriver.data_received.connect(on_fardriver_data)
 
-    # Start decoders
-    votol.start()
+    # Start decoder
     fardriver.start()
     log.info("Decoders started")
 
@@ -83,10 +76,8 @@ def main():
 
     # Cleanup
     log.info("Shutting down...")
-    votol.stop()
     fardriver.stop()
     camera.stop_capture()
-    votol.wait(2000)
     fardriver.wait(2000)
 
     sys.exit(exit_code)

@@ -38,16 +38,16 @@ FARDRIVER_CRC_POLY = 0xA001
 
 # --- Battery / SOC ---
 # Voltage-based SOC lookup (simple linear interpolation between points)
-# 17S Li-ion pack, 75V fully charged, ~51V empty
+# 18S Li-ion pack, 75.6V fully charged, ~54V empty
 SOC_VOLTAGE_TABLE = [
-    (51.0, 0),    # empty (3.00V/cell)
-    (59.5, 10),   # 3.50V/cell
-    (62.9, 25),   # 3.70V/cell
-    (65.5, 40),   # 3.85V/cell
-    (68.0, 55),   # 4.00V/cell
-    (70.6, 75),   # 4.15V/cell
-    (73.1, 90),   # 4.30V/cell
-    (75.0, 100),  # full (4.41V/cell)
+    (54.0, 0),    # empty (3.00V/cell)
+    (63.0, 10),   # 3.50V/cell
+    (66.6, 25),   # 3.70V/cell
+    (69.3, 40),   # 3.85V/cell
+    (72.0, 55),   # 4.00V/cell
+    (74.7, 75),   # 4.15V/cell
+    (75.6, 90),   # 4.20V/cell
+    (75.6, 100),  # full (4.20V/cell)
 ]
 
 
@@ -67,8 +67,8 @@ def estimate_soc(voltage: float) -> int:
     return 0
 
 # --- Thresholds / Warnings ---
-BATTERY_LOW_VOLTAGE = 62.0      # volts
-BATTERY_CRITICAL_VOLTAGE = 60.0
+BATTERY_LOW_VOLTAGE = 66.0      # volts (3.67V/cell × 18S)
+BATTERY_CRITICAL_VOLTAGE = 63.0 # volts (3.50V/cell × 18S)
 TEMP_WARNING = 70               # celsius
 TEMP_CRITICAL = 85
 
