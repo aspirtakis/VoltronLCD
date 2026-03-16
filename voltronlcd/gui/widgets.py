@@ -5,7 +5,7 @@ All widgets use a dark theme with high-contrast colors for in-car visibility.
 
 import math
 
-from PyQt5.QtCore import Qt, QRectF, QPointF
+from PyQt5.QtCore import Qt, QRectF, QPointF, QTimer
 from PyQt5.QtGui import (
     QPainter, QColor, QPen, QBrush, QFont, QLinearGradient,
     QConicalGradient, QRadialGradient, QPainterPath, QFontMetrics,
@@ -152,8 +152,9 @@ class BatteryBar(QWidget):
 
     EMA_ALPHA = 0.03  # low alpha = heavy smoothing
 
-    def __init__(self, parent=None):
+    def __init__(self, total_kwh=7.992, parent=None):
         super().__init__(parent)
+        self._total_kwh = total_kwh
         self._soc_raw = 0
         self._soc_smooth = 0.0
         self._soc_init = False
@@ -240,19 +241,28 @@ class BatteryBar(QWidget):
             p.setBrush(QBrush(grad))
             p.drawRoundedRect(fill_rect, 2, 2)
 
-        # SOC% and voltage text
+        # SOC%, kWh remaining, and voltage text
         text_x = batt_x + batt_w + tip_w + 10
+        remaining_kwh = soc / 100.0 * self._total_kwh
+
         font_pct = QFont("Monospace", 14, QFont.Bold)
         font_v = QFont("Monospace", 10)
 
+        # Top line: "72%  5.8kWh"
         p.setFont(font_pct)
         p.setPen(color)
-        p.drawText(QRectF(text_x, 2, info_w, h / 2),
+        p.drawText(QRectF(text_x, 2, info_w, h / 3),
                    Qt.AlignLeft | Qt.AlignVCenter, f"{soc}%")
 
         p.setFont(font_v)
+        p.setPen(ACCENT_BLUE)
+        p.drawText(QRectF(text_x + 50, 2, info_w - 50, h / 3),
+                   Qt.AlignLeft | Qt.AlignVCenter, f"{remaining_kwh:.1f}kWh")
+
+        # Bottom line: voltage
+        p.setFont(font_v)
         p.setPen(TEXT_DIM)
-        p.drawText(QRectF(text_x, h / 2, info_w, h / 2 - 2),
+        p.drawText(QRectF(text_x, h / 3 + 4, info_w, h / 3),
                    Qt.AlignLeft | Qt.AlignVCenter, f"{self._voltage:.1f}V")
 
         p.end()
@@ -688,6 +698,119 @@ class BigSpeedDisplay(QWidget):
         p.end()
 
 
+class AmperageBar(QWidget):
+    """Animated horizontal bar showing current draw.
+
+    Blue (regen/idle) → Green (low) → Yellow (mid) → Red (max).
+    Includes a subtle animated glow pulse.
+    """
+
+    def __init__(self, max_amps=200.0, parent=None):
+        super().__init__(parent)
+        self._amps = 0.0
+        self._max_amps = max_amps
+        self._glow_phase = 0.0
+        self.setMinimumSize(100, 20)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFixedHeight(24)
+
+        # Animation timer for glow pulse
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(50)  # 20 fps
+
+    def _tick(self):
+        self._glow_phase += 0.15
+        if self._glow_phase > math.pi * 2:
+            self._glow_phase -= math.pi * 2
+        self.update()
+
+    def set_amps(self, amps: float):
+        self._amps = amps
+        self.update()
+
+    def _color_for_amps(self, amps: float) -> QColor:
+        ratio = abs(amps) / self._max_amps if self._max_amps > 0 else 0
+        if amps < 0:
+            return ACCENT_BLUE
+        if ratio < 0.05:
+            return ACCENT_BLUE
+        if ratio < 0.3:
+            # Blend blue → green
+            t = ratio / 0.3
+            return QColor(
+                int(ACCENT_BLUE.red() + t * (ACCENT_GREEN.red() - ACCENT_BLUE.red())),
+                int(ACCENT_BLUE.green() + t * (ACCENT_GREEN.green() - ACCENT_BLUE.green())),
+                int(ACCENT_BLUE.blue() + t * (ACCENT_GREEN.blue() - ACCENT_BLUE.blue())),
+            )
+        if ratio < 0.6:
+            # Blend green → yellow
+            t = (ratio - 0.3) / 0.3
+            return QColor(
+                int(ACCENT_GREEN.red() + t * (ACCENT_YELLOW.red() - ACCENT_GREEN.red())),
+                int(ACCENT_GREEN.green() + t * (ACCENT_YELLOW.green() - ACCENT_GREEN.green())),
+                int(ACCENT_GREEN.blue() + t * (ACCENT_YELLOW.blue() - ACCENT_GREEN.blue())),
+            )
+        # Blend yellow → red
+        t = min((ratio - 0.6) / 0.4, 1.0)
+        return QColor(
+            int(ACCENT_YELLOW.red() + t * (ACCENT_RED.red() - ACCENT_YELLOW.red())),
+            int(ACCENT_YELLOW.green() + t * (ACCENT_RED.green() - ACCENT_YELLOW.green())),
+            int(ACCENT_YELLOW.blue() + t * (ACCENT_RED.blue() - ACCENT_YELLOW.blue())),
+        )
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        w = self.width()
+        h = self.height()
+        margin = 4
+
+        # Background track
+        track = QRectF(margin, margin, w - margin * 2, h - margin * 2)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(GAUGE_BG))
+        p.drawRoundedRect(track, h / 2, h / 2)
+
+        # Fill width based on amps
+        ratio = min(abs(self._amps) / self._max_amps, 1.0) if self._max_amps > 0 else 0
+        fill_w = (w - margin * 2) * max(ratio, 0.02)  # min visible sliver
+        fill_rect = QRectF(margin, margin, fill_w, h - margin * 2)
+
+        color = self._color_for_amps(self._amps)
+
+        # Glow pulse: modulate alpha
+        glow = 0.7 + 0.3 * math.sin(self._glow_phase)
+        glow_color = QColor(color)
+        glow_color.setAlphaF(glow)
+
+        # Gradient fill (left to right: color → brighter)
+        grad = QLinearGradient(fill_rect.topLeft(), fill_rect.topRight())
+        darker = QColor(color)
+        darker.setAlphaF(0.6 * glow)
+        grad.setColorAt(0, darker)
+        grad.setColorAt(0.7, glow_color)
+        grad.setColorAt(1, color)
+
+        p.setBrush(QBrush(grad))
+        p.drawRoundedRect(fill_rect, h / 2, h / 2)
+
+        # Glow halo on the leading edge
+        if ratio > 0.03:
+            edge_x = margin + fill_w
+            glow_r = (h - margin * 2) * 0.8
+            radial = QRadialGradient(edge_x, h / 2, glow_r)
+            halo = QColor(color)
+            halo.setAlphaF(0.4 * glow)
+            radial.setColorAt(0, halo)
+            radial.setColorAt(1, QColor(0, 0, 0, 0))
+            p.setBrush(QBrush(radial))
+            p.drawEllipse(QPointF(edge_x, h / 2), glow_r, glow_r)
+
+        p.end()
+
+
 class RangeDisplay(QWidget):
     """Estimated remaining range based on average Wh/km and SOC."""
 
@@ -759,20 +882,31 @@ class RangeDisplay(QWidget):
 
 
 class OdometerDisplay(QWidget):
-    """Shows total km (persisted) and session/trip km."""
+    """Shows total km, trip km, session time, and total operating hours."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._total_km = 0.0
         self._session_km = 0.0
-        self.setMinimumSize(200, 40)
+        self._session_secs = 0
+        self._total_hours = 0.0
+        self.setMinimumSize(280, 40)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFixedHeight(48)
 
-    def set_values(self, total_km: float, session_km: float):
+    def set_values(self, total_km: float, session_km: float,
+                   session_secs: int, total_hours: float):
         self._total_km = total_km
         self._session_km = session_km
+        self._session_secs = session_secs
+        self._total_hours = total_hours
         self.update()
+
+    @staticmethod
+    def _fmt_time(secs: int) -> str:
+        h = secs // 3600
+        m = (secs % 3600) // 60
+        return f"{h}:{m:02d}"
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -786,29 +920,26 @@ class OdometerDisplay(QWidget):
         p.setBrush(QBrush(BG_PANEL))
         p.drawRoundedRect(QRectF(0, 0, w, h), 6, 6)
 
-        half_w = w / 2
+        col_w = w / 4
+        font_label = QFont("Monospace", 7)
+        font_val = QFont("Monospace", 11, QFont.Bold)
 
-        # Total km (left half)
-        font_label = QFont("Monospace", 8)
-        font_val = QFont("Monospace", 13, QFont.Bold)
+        cols = [
+            ("Total", f"{self._total_km:.1f}km", TEXT_PRIMARY),
+            ("Trip", f"{self._session_km:.1f}km", ACCENT_BLUE),
+            ("Session", self._fmt_time(self._session_secs), ACCENT_BLUE),
+            ("Hours", f"{self._total_hours:.1f}h", TEXT_PRIMARY),
+        ]
 
-        p.setFont(font_label)
-        p.setPen(TEXT_DIM)
-        p.drawText(QRectF(8, 2, half_w - 12, 16), Qt.AlignLeft | Qt.AlignVCenter,
-                   "Total")
+        for i, (label, value, color) in enumerate(cols):
+            x = i * col_w + 6
 
-        p.setFont(font_val)
-        p.setPen(TEXT_PRIMARY)
-        p.drawText(QRectF(8, 18, half_w - 12, 26), Qt.AlignLeft | Qt.AlignVCenter,
-                   f"{self._total_km:.1f} km")
+            p.setFont(font_label)
+            p.setPen(TEXT_DIM)
+            p.drawText(QRectF(x, 2, col_w - 8, 16),
+                       Qt.AlignLeft | Qt.AlignVCenter, label)
 
-        # Session km (right half)
-        p.setFont(font_label)
-        p.setPen(TEXT_DIM)
-        p.drawText(QRectF(half_w + 4, 2, half_w - 12, 16),
-                   Qt.AlignLeft | Qt.AlignVCenter, "Trip")
-
-        p.setFont(font_val)
-        p.setPen(ACCENT_BLUE)
-        p.drawText(QRectF(half_w + 4, 18, half_w - 12, 26),
-                   Qt.AlignLeft | Qt.AlignVCenter, f"{self._session_km:.1f} km")
+            p.setFont(font_val)
+            p.setPen(color)
+            p.drawText(QRectF(x, 18, col_w - 8, 26),
+                       Qt.AlignLeft | Qt.AlignVCenter, value)

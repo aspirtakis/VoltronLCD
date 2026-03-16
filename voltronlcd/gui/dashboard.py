@@ -29,7 +29,7 @@ from PyQt5.QtWidgets import (
 from voltronlcd.gui.widgets import (
     ArcGauge, BatteryBar, TempGauge, GearIndicator,
     FaultDisplay, ValueDisplay, BigSpeedDisplay, RangeDisplay,
-    OdometerDisplay, UsageGauge,
+    OdometerDisplay, UsageGauge, AmperageBar,
     BG_DARK, TEXT_PRIMARY, TEXT_DIM,
     ACCENT_BLUE, ACCENT_GREEN, ACCENT_YELLOW, ACCENT_RED, ACCENT_ORANGE,
 )
@@ -42,20 +42,27 @@ from voltronlcd.config import (
 log = logging.getLogger(__name__)
 
 
-def _load_odometer() -> float:
-    """Load total km from disk."""
+def _load_odometer() -> dict:
+    """Load total km and hours from disk."""
     try:
         with open(ODOMETER_FILE, "r") as f:
-            return float(json.load(f).get("total_km", 0.0))
+            data = json.load(f)
+            return {
+                "total_km": float(data.get("total_km", 0.0)),
+                "total_hours": float(data.get("total_hours", 0.0)),
+            }
     except (FileNotFoundError, json.JSONDecodeError, ValueError):
-        return 0.0
+        return {"total_km": 0.0, "total_hours": 0.0}
 
 
-def _save_odometer(total_km: float):
-    """Persist total km to disk."""
+def _save_odometer(total_km: float, total_hours: float):
+    """Persist total km and hours to disk."""
     try:
         with open(ODOMETER_FILE, "w") as f:
-            json.dump({"total_km": round(total_km, 3)}, f)
+            json.dump({
+                "total_km": round(total_km, 3),
+                "total_hours": round(total_hours, 4),
+            }, f)
     except OSError as e:
         log.warning("Failed to save odometer: %s", e)
 
@@ -74,9 +81,12 @@ class Dashboard(QWidget):
         self._speed_factor = load_calibration()
         self._last_update_time = None
 
-        # Odometer state
-        self._total_km = _load_odometer()
+        # Odometer / timer state
+        odo = _load_odometer()
+        self._total_km = odo["total_km"]
+        self._total_hours = odo["total_hours"]
         self._session_km = 0.0
+        self._session_start = time.monotonic()
         self._last_save_time = time.monotonic()
 
         # Blue theme background
@@ -88,7 +98,7 @@ class Dashboard(QWidget):
 
         self._build_ui()
 
-        log.info("Odometer loaded: %.1f km total", self._total_km)
+        log.info("Odometer loaded: %.1f km, %.1f hours total", self._total_km, self._total_hours)
 
     def set_speed_factor(self, factor: float):
         """Update speed correction factor (from setup page)."""
@@ -128,9 +138,14 @@ class Dashboard(QWidget):
         main_area = QHBoxLayout()
         main_area.setSpacing(4)
 
-        # Speed column (left): big km/h filling the full height
+        # Speed column (left): amperage bar on top, big km/h below
+        speed_col = QVBoxLayout()
+        speed_col.setSpacing(2)
+        self.amperage_bar = AmperageBar(max_amps=200.0)
         self.speed_display = BigSpeedDisplay()
-        main_area.addWidget(self.speed_display, stretch=2)
+        speed_col.addWidget(self.amperage_bar)
+        speed_col.addWidget(self.speed_display, stretch=1)
+        main_area.addLayout(speed_col, stretch=2)
 
         # Gauges column (right): temp gauges on top, RPM below
         gauges_col = QVBoxLayout()
@@ -158,7 +173,7 @@ class Dashboard(QWidget):
         # Battery row (fatter — 60px)
         battery_row = QHBoxLayout()
         battery_row.setSpacing(6)
-        self.battery_bar = BatteryBar()
+        self.battery_bar = BatteryBar(total_kwh=BATTERY_TOTAL_WH / 1000.0)
         self.range_display = RangeDisplay(battery_wh=BATTERY_TOTAL_WH)
         battery_row.addWidget(self.battery_bar, stretch=3)
         battery_row.addWidget(self.range_display, stretch=1)
@@ -172,11 +187,7 @@ class Dashboard(QWidget):
         bottom.addWidget(self.gear_indicator)
 
         self.odometer_display = OdometerDisplay()
-        bottom.addWidget(self.odometer_display, stretch=1)
-
-        self.fault_display = FaultDisplay()
-        self.fault_display.setFixedHeight(34)
-        bottom.addWidget(self.fault_display, stretch=1)
+        bottom.addWidget(self.odometer_display, stretch=2)
 
         self.status_label = QLabel("FarDriver: scanning...")
         self.status_label.setFont(QFont("Monospace", 8))
@@ -223,8 +234,7 @@ class Dashboard(QWidget):
         self.usage_gauge.add_energy(data.power, dt)
 
         self.gear_indicator.set_gear(data.gear)
-        self.fault_display.set_faults(data.fault_codes)
-        self.fault_display.set_state(data.state)
+        self.amperage_bar.set_amps(data.current)
 
         # Accumulate distance (using calibrated speed)
         if dt > 0 and speed_kmh >= 1.0:
@@ -232,7 +242,15 @@ class Dashboard(QWidget):
             self._total_km += km
             self._session_km += km
 
-        self.odometer_display.set_values(self._total_km, self._session_km)
+        # Accumulate operating hours
+        if dt > 0:
+            self._total_hours += dt / 3600.0
+
+        session_secs = int(now - self._session_start)
+        self.odometer_display.set_values(
+            self._total_km, self._session_km,
+            session_secs, self._total_hours,
+        )
 
         # Range estimation
         self.range_display.update_data(
@@ -244,7 +262,7 @@ class Dashboard(QWidget):
 
         # Periodically save odometer
         if now - self._last_save_time >= ODOMETER_SAVE_INTERVAL_S:
-            _save_odometer(self._total_km)
+            _save_odometer(self._total_km, self._total_hours)
             self._last_save_time = now
 
     def update_fardriver_status(self, status: str):
@@ -257,8 +275,8 @@ class Dashboard(QWidget):
 
     def closeEvent(self, event):
         """Save odometer on exit."""
-        _save_odometer(self._total_km)
-        log.info("Odometer saved: %.1f km", self._total_km)
+        _save_odometer(self._total_km, self._total_hours)
+        log.info("Odometer saved: %.1f km, %.1f hours", self._total_km, self._total_hours)
         super().closeEvent(event)
 
     def keyPressEvent(self, event):
