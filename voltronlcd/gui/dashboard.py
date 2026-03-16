@@ -4,47 +4,80 @@ Full-screen QWidget with blue theme, designed for 800x480 HDMI touchscreen
 in a kiosk environment (linuxfb).
 
 Layout (800x480):
-┌────────┬────────────────────────────────────────┐
-│        │ Ctrl: 45°C              Motor: 32°C    │  <- header 34px
-├────────┼────────────────────────────────────────┤
-│        │                                        │
-│ 64.2 V │   [km/h Gauge]     [RPM Gauge]        │  <- gauges (main area)
-│        │                                        │
-│ 12.3 A │                                        │
-│        ├────────────────────────────────────────┤
-│  789 W │ ▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░  72%   64.2V    │  <- battery 50px
-│        ├────────────────────────────────────────┤
-│ [F|N|R]│ [ 1 ]  [ 2 ]  [ 3 ]  [ 4 ]   Status  │  <- bottom 52px
-└────────┴────────────────────────────────────────┘
+┌────────┬──────────────────────────────────────────┐
+│        │   [Ctrl°C Gauge]    [Motor°C Gauge]      │  <- temp gauges top
+│ 64.2 V ├──────────────────────────────────────────┤
+│ 12.3 A │      42              [RPM Gauge]         │  <- big speed + RPM
+│  789 W │     km/h                                 │
+│        ├──────────────────────────────────────────┤
+│        │ ▓▓▓▓▓▓▓▓▓▓░░░  72%  64.2V   ~85 km     │  <- battery + range
+├────────┼──────────────────────────────────────────┤
+│        │ [SPORT]  Total: 1234km  Trip: 12km   OK │  <- bottom
+└────────┴──────────────────────────────────────────┘
 """
 
-from PyQt5.QtCore import Qt, pyqtSignal
+import json
+import logging
+import time
+
+from PyQt5.QtCore import Qt, pyqtSignal, QTimer
 from PyQt5.QtGui import QColor, QPalette, QFont
 from PyQt5.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QLabel,
 )
 
 from voltronlcd.gui.widgets import (
-    ArcGauge, BatteryBar, TempIndicator, GearIndicator,
-    FaultDisplay, ValueDisplay, ModeSelector,
+    ArcGauge, BatteryBar, TempGauge, GearIndicator,
+    FaultDisplay, ValueDisplay, BigSpeedDisplay, RangeDisplay,
+    OdometerDisplay, UsageGauge,
     BG_DARK, TEXT_PRIMARY, TEXT_DIM,
     ACCENT_BLUE, ACCENT_GREEN, ACCENT_YELLOW, ACCENT_RED, ACCENT_ORANGE,
 )
+from voltronlcd.gui.setup import SetupButton, load_calibration
 from voltronlcd.config import (
     SCREEN_WIDTH, SCREEN_HEIGHT, FARDRIVER_MAX_SPEED_KMH,
+    BATTERY_TOTAL_WH, ODOMETER_FILE, ODOMETER_SAVE_INTERVAL_S,
 )
+
+log = logging.getLogger(__name__)
+
+
+def _load_odometer() -> float:
+    """Load total km from disk."""
+    try:
+        with open(ODOMETER_FILE, "r") as f:
+            return float(json.load(f).get("total_km", 0.0))
+    except (FileNotFoundError, json.JSONDecodeError, ValueError):
+        return 0.0
+
+
+def _save_odometer(total_km: float):
+    """Persist total km to disk."""
+    try:
+        with open(ODOMETER_FILE, "w") as f:
+            json.dump({"total_km": round(total_km, 3)}, f)
+    except OSError as e:
+        log.warning("Failed to save odometer: %s", e)
 
 
 class Dashboard(QWidget):
     """Main dashboard window combining all widgets."""
 
-    mode_requested = pyqtSignal(int)  # forwarded from ModeSelector
+    setup_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("VoltronLCD")
         self.setMinimumSize(SCREEN_WIDTH, SCREEN_HEIGHT)
         self.setWindowFlags(Qt.FramelessWindowHint)
+
+        self._speed_factor = load_calibration()
+        self._last_update_time = None
+
+        # Odometer state
+        self._total_km = _load_odometer()
+        self._session_km = 0.0
+        self._last_save_time = time.monotonic()
 
         # Blue theme background
         palette = self.palette()
@@ -55,20 +88,22 @@ class Dashboard(QWidget):
 
         self._build_ui()
 
-    def _build_ui(self):
-        """Construct the dashboard layout.
+        log.info("Odometer loaded: %.1f km total", self._total_km)
 
-        Outer: HBox → left sidebar (fixed 100px) | right main area (stretch)
-        """
+    def set_speed_factor(self, factor: float):
+        """Update speed correction factor (from setup page)."""
+        self._speed_factor = factor
+
+    def _build_ui(self):
+        """Construct the dashboard layout."""
         outer = QHBoxLayout(self)
         outer.setContentsMargins(4, 4, 4, 4)
         outer.setSpacing(4)
 
-        # ── Left sidebar (fixed 100px): V / A / W + Gear ──
+        # ── Left sidebar (fixed 100px): V / A / W ──
         sidebar = QVBoxLayout()
         sidebar.setSpacing(4)
 
-        # Brand label at top of sidebar
         brand = QLabel("VOLTRON.NL")
         brand.setFont(QFont("Monospace", 8, QFont.Bold))
         brand.setStyleSheet("color: #6488cc;")
@@ -84,99 +119,92 @@ class Dashboard(QWidget):
         sidebar.addWidget(self.current_display, stretch=1)
         sidebar.addWidget(self.power_display, stretch=1)
 
-        self.gear_indicator = GearIndicator()
-        sidebar.addWidget(self.gear_indicator, alignment=Qt.AlignHCenter)
-
         sidebar_widget = QWidget()
         sidebar_widget.setLayout(sidebar)
         sidebar_widget.setFixedWidth(100)
         outer.addWidget(sidebar_widget)
 
-        # ── Right main area (stretch) ──
+        # ── Right main area: speed column | gauges column ──
+        main_area = QHBoxLayout()
+        main_area.setSpacing(4)
+
+        # Speed column (left): big km/h filling the full height
+        self.speed_display = BigSpeedDisplay()
+        main_area.addWidget(self.speed_display, stretch=2)
+
+        # Gauges column (right): temp gauges on top, RPM below
+        gauges_col = QVBoxLayout()
+        gauges_col.setSpacing(4)
+
+        temp_row = QHBoxLayout()
+        temp_row.setSpacing(4)
+        self.ctrl_temp = TempGauge(label="Ctrl")
+        self.usage_gauge = UsageGauge(max_kwh=10.0)
+        self.motor_temp = TempGauge(label="Motor")
+        temp_row.addWidget(self.ctrl_temp, stretch=1)
+        temp_row.addWidget(self.usage_gauge, stretch=1)
+        temp_row.addWidget(self.motor_temp, stretch=1)
+        gauges_col.addLayout(temp_row, stretch=1)
+
+        self.rpm_gauge = ArcGauge(max_value=6000, unit="RPM", num_ticks=7)
+        gauges_col.addWidget(self.rpm_gauge, stretch=2)
+
+        main_area.addLayout(gauges_col, stretch=3)
+
         right = QVBoxLayout()
         right.setSpacing(4)
+        right.addLayout(main_area, stretch=4)
 
-        # Header row (34px): temps + fault display
-        header = QHBoxLayout()
-        header.setSpacing(6)
-
-        self.ctrl_temp = TempIndicator(label="Controller")
-        self.ctrl_temp.setFixedHeight(34)
-        self.ext_temp = TempIndicator(label="Motor")
-        self.ext_temp.setFixedHeight(34)
-
-        self.fault_display = FaultDisplay()
-        self.fault_display.setFixedHeight(34)
-
-        header.addWidget(self.ctrl_temp)
-        header.addWidget(self.ext_temp)
-        header.addWidget(self.fault_display, stretch=1)
-
-        right.addLayout(header)
-
-        # Gauges (stretch — main area)
-        gauges_row = QHBoxLayout()
-        gauges_row.setSpacing(4)
-
-        self.speed_gauge = ArcGauge(
-            max_value=FARDRIVER_MAX_SPEED_KMH, unit="km/h", num_ticks=9
-        )
-        self.rpm_gauge = ArcGauge(max_value=6000, unit="RPM", num_ticks=7)
-
-        gauges_row.addWidget(self.speed_gauge, stretch=1)
-        gauges_row.addWidget(self.rpm_gauge, stretch=1)
-        right.addLayout(gauges_row, stretch=3)
-
-        # Battery bar (50px)
+        # Battery row (fatter — 60px)
+        battery_row = QHBoxLayout()
+        battery_row.setSpacing(6)
         self.battery_bar = BatteryBar()
-        right.addWidget(self.battery_bar)
+        self.range_display = RangeDisplay(battery_wh=BATTERY_TOTAL_WH)
+        battery_row.addWidget(self.battery_bar, stretch=3)
+        battery_row.addWidget(self.range_display, stretch=1)
+        right.addLayout(battery_row)
 
-        # Bottom row (56px): mode selector + status
+        # Bottom row (48px): gear + odometer + fault/status + setup
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
 
-        self.mode_selector = ModeSelector()
-        self.mode_selector.mode_requested.connect(self.mode_requested.emit)
-        bottom.addWidget(self.mode_selector, stretch=1)
+        self.gear_indicator = GearIndicator()
+        bottom.addWidget(self.gear_indicator)
+
+        self.odometer_display = OdometerDisplay()
+        bottom.addWidget(self.odometer_display, stretch=1)
+
+        self.fault_display = FaultDisplay()
+        self.fault_display.setFixedHeight(34)
+        bottom.addWidget(self.fault_display, stretch=1)
 
         self.status_label = QLabel("FarDriver: scanning...")
         self.status_label.setFont(QFont("Monospace", 8))
         self.status_label.setStyleSheet("color: #7888aa;")
         self.status_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.status_label.setFixedWidth(160)
+        self.status_label.setFixedWidth(140)
         bottom.addWidget(self.status_label)
+
+        self.setup_btn = SetupButton()
+        self.setup_btn.clicked.connect(self.setup_requested.emit)
+        bottom.addWidget(self.setup_btn)
 
         right.addLayout(bottom)
 
         outer.addLayout(right, stretch=1)
 
-    def update_votol(self, data):
-        """Update all widgets from a VotolData instance."""
-        self.rpm_gauge.set_value(data.rpm)
-        self.battery_bar.set_soc(data.soc)
-        self.battery_bar.set_voltage(data.voltage)
-
-        v_color = None
-        if data.voltage < 60.0:
-            v_color = ACCENT_RED
-        elif data.voltage < 62.0:
-            v_color = ACCENT_ORANGE
-        self.voltage_display.set_value(data.voltage, v_color)
-
-        self.current_display.set_value(data.current)
-        self.power_display.set_value(int(data.power))
-
-        self.ctrl_temp.set_temp(data.controller_temp)
-        self.ext_temp.set_temp(data.external_temp)
-
-        self.gear_indicator.set_gear(data.gear)
-        self.fault_display.set_faults(data.fault_codes)
-        self.fault_display.set_state(data.state)
-
     def update_fardriver(self, data):
         """Update all widgets from a FarDriverData instance."""
-        self.speed_gauge.set_value(int(data.speed_kmh))
-        self.rpm_gauge.set_value(data.rpm)
+        now = time.monotonic()
+        dt = 0.0
+        if self._last_update_time is not None:
+            dt = now - self._last_update_time
+        self._last_update_time = now
+
+        f = self._speed_factor
+        speed_kmh = data.speed_kmh * f
+        self.speed_display.set_value(int(speed_kmh))
+        self.rpm_gauge.set_value(int(data.rpm * f))
         self.battery_bar.set_soc(data.soc)
         self.battery_bar.set_voltage(data.voltage)
 
@@ -191,33 +219,47 @@ class Dashboard(QWidget):
         self.power_display.set_value(int(data.power))
 
         self.ctrl_temp.set_temp(data.controller_temp)
-        self.ext_temp.set_temp(data.motor_temp)
+        self.motor_temp.set_temp(data.motor_temp)
+        self.usage_gauge.add_energy(data.power, dt)
 
         self.gear_indicator.set_gear(data.gear)
-        self.mode_selector.set_active_mode(data.gear_num)
         self.fault_display.set_faults(data.fault_codes)
         self.fault_display.set_state(data.state)
 
-    def update_votol_status(self, status: str):
-        """Update the VOTOL connection status text."""
-        current = self.status_label.text()
-        parts = current.split(" | ")
-        parts[0] = f"VOTOL: {status}"
-        self.status_label.setText(" | ".join(parts))
+        # Accumulate distance (using calibrated speed)
+        if dt > 0 and speed_kmh >= 1.0:
+            km = speed_kmh * dt / 3600.0
+            self._total_km += km
+            self._session_km += km
+
+        self.odometer_display.set_values(self._total_km, self._session_km)
+
+        # Range estimation
+        self.range_display.update_data(
+            soc=data.soc,
+            speed_kmh=speed_kmh,
+            power_w=data.power,
+            dt_s=dt,
+        )
+
+        # Periodically save odometer
+        if now - self._last_save_time >= ODOMETER_SAVE_INTERVAL_S:
+            _save_odometer(self._total_km)
+            self._last_save_time = now
 
     def update_fardriver_status(self, status: str):
         """Update the FarDriver connection status text."""
-        current = self.status_label.text()
-        parts = current.split(" | ")
-        if len(parts) > 1:
-            parts[1] = f"FarDriver: {status}"
-        else:
-            parts.append(f"FarDriver: {status}")
-        self.status_label.setText(" | ".join(parts))
+        self.status_label.setText(f"FarDriver: {status}")
 
     def go_fullscreen(self):
         """Enter fullscreen mode (for kiosk)."""
         self.showFullScreen()
+
+    def closeEvent(self, event):
+        """Save odometer on exit."""
+        _save_odometer(self._total_km)
+        log.info("Odometer saved: %.1f km", self._total_km)
+        super().closeEvent(event)
 
     def keyPressEvent(self, event):
         """Allow Escape to close (useful during development)."""

@@ -5,7 +5,7 @@ All widgets use a dark theme with high-contrast colors for in-car visibility.
 
 import math
 
-from PyQt5.QtCore import Qt, QRectF, QPointF, pyqtSignal
+from PyQt5.QtCore import Qt, QRectF, QPointF
 from PyQt5.QtGui import (
     QPainter, QColor, QPen, QBrush, QFont, QLinearGradient,
     QConicalGradient, QRadialGradient, QPainterPath, QFontMetrics,
@@ -145,25 +145,40 @@ SpeedGauge = ArcGauge
 
 
 class BatteryBar(QWidget):
-    """Segmented battery bar with SOC% and voltage shown inline."""
+    """Battery icon with fill level, SOC% and voltage.
 
-    NUM_SEGMENTS = 10
+    Uses exponential moving average to smooth SOC display.
+    """
+
+    EMA_ALPHA = 0.03  # low alpha = heavy smoothing
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._soc = 0
+        self._soc_raw = 0
+        self._soc_smooth = 0.0
+        self._soc_init = False
         self._voltage = 0.0
-        self.setMinimumSize(200, 40)
+        self.setMinimumSize(200, 60)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setFixedHeight(50)
+        self.setFixedHeight(70)
 
     def set_soc(self, soc: int):
-        self._soc = max(0, min(100, soc))
+        soc = max(0, min(100, soc))
+        self._soc_raw = soc
+        if not self._soc_init:
+            self._soc_smooth = float(soc)
+            self._soc_init = True
+        else:
+            self._soc_smooth += self.EMA_ALPHA * (soc - self._soc_smooth)
         self.update()
 
     def set_voltage(self, voltage: float):
         self._voltage = voltage
         self.update()
+
+    @property
+    def soc_display(self) -> int:
+        return int(round(self._soc_smooth))
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -171,51 +186,74 @@ class BatteryBar(QWidget):
 
         w = self.width()
         h = self.height()
+        soc = self.soc_display
 
-        # Layout: [segments area] [info text area]
-        info_w = 120
-        seg_area_w = w - info_w - 12
-        seg_y = (h - 26) / 2
-        seg_h = 26
-        gap = 3
-        seg_w = (seg_area_w - gap * (self.NUM_SEGMENTS - 1)) / self.NUM_SEGMENTS
-
-        # Determine color
-        if self._soc > 50:
+        # Color based on smoothed SOC
+        if soc > 50:
             color = ACCENT_GREEN
-        elif self._soc > 25:
+        elif soc > 25:
             color = ACCENT_YELLOW
-        elif self._soc > 10:
+        elif soc > 10:
             color = ACCENT_ORANGE
         else:
             color = ACCENT_RED
 
-        filled = int(self._soc / 100.0 * self.NUM_SEGMENTS + 0.5)
+        # Battery icon dimensions — fat
+        info_w = 120
+        batt_w = w - info_w - 20
+        batt_h = 50
+        batt_x = 8
+        batt_y = (h - batt_h) / 2
+        tip_w = 10
+        tip_h = 22
+        corner_r = 4
+        border = 2.5
 
-        for i in range(self.NUM_SEGMENTS):
-            x = 6 + i * (seg_w + gap)
-            rect = QRectF(x, seg_y, seg_w, seg_h)
+        # Battery body outline
+        body = QRectF(batt_x, batt_y, batt_w, batt_h)
+        p.setPen(QPen(color, border, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(body, corner_r, corner_r)
+
+        # Battery positive terminal (tip on right)
+        tip_x = batt_x + batt_w + 1
+        tip_y = batt_y + (batt_h - tip_h) / 2
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(color))
+        p.drawRoundedRect(QRectF(tip_x, tip_y, tip_w, tip_h), 2, 2)
+
+        # Fill inside the battery body
+        inset = border + 2
+        fill_max_w = batt_w - inset * 2
+        fill_w = fill_max_w * soc / 100.0
+        fill_rect = QRectF(batt_x + inset, batt_y + inset,
+                           fill_w, batt_h - inset * 2)
+        if fill_w > 0:
             p.setPen(Qt.NoPen)
-            if i < filled:
-                p.setBrush(QBrush(color))
-            else:
-                p.setBrush(QBrush(GAUGE_BG))
-            p.drawRoundedRect(rect, 3, 3)
+            # Gradient fill: slightly lighter on top
+            grad = QLinearGradient(fill_rect.topLeft(), fill_rect.bottomLeft())
+            lighter = QColor(color)
+            lighter.setAlpha(200)
+            grad.setColorAt(0, color)
+            grad.setColorAt(0.5, lighter)
+            grad.setColorAt(1, color)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(fill_rect, 2, 2)
 
-        # SOC% and voltage text to the right of segments
-        text_x = seg_area_w + 10
+        # SOC% and voltage text
+        text_x = batt_x + batt_w + tip_w + 10
         font_pct = QFont("Monospace", 14, QFont.Bold)
         font_v = QFont("Monospace", 10)
 
         p.setFont(font_pct)
         p.setPen(color)
-        p.drawText(QRectF(text_x, 2, info_w, h / 2), Qt.AlignLeft | Qt.AlignVCenter,
-                   f"{self._soc}%")
+        p.drawText(QRectF(text_x, 2, info_w, h / 2),
+                   Qt.AlignLeft | Qt.AlignVCenter, f"{soc}%")
 
         p.setFont(font_v)
         p.setPen(TEXT_DIM)
-        p.drawText(QRectF(text_x, h / 2, info_w, h / 2 - 2), Qt.AlignLeft | Qt.AlignVCenter,
-                   f"{self._voltage:.1f}V")
+        p.drawText(QRectF(text_x, h / 2, info_w, h / 2 - 2),
+                   Qt.AlignLeft | Qt.AlignVCenter, f"{self._voltage:.1f}V")
 
         p.end()
 
@@ -279,14 +317,17 @@ class TempIndicator(QWidget):
 
 
 class GearIndicator(QWidget):
-    """Shows F/N/R with active state highlighted."""
+    """Shows current gear as a large label: SPORT / NEUTRAL / REVERSE."""
+
+    GEAR_NAMES = {"F": "SPORT", "N": "NEUTRAL", "R": "REVERSE"}
+    GEAR_COLORS = {"F": ACCENT_GREEN, "N": ACCENT_BLUE, "R": ACCENT_RED}
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._gear = "N"
-        self.setMinimumSize(70, 80)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.setFixedSize(80, 90)
+        self.setMinimumSize(140, 44)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.setFixedHeight(48)
 
     def set_gear(self, gear: str):
         self._gear = gear.upper() if gear else "N"
@@ -298,37 +339,21 @@ class GearIndicator(QWidget):
 
         w = self.width()
         h = self.height()
-        gears = ["F", "N", "R"]
-        item_h = h / len(gears)
+        rect = QRectF(0, 0, w, h)
 
-        font = QFont("Monospace", 14, QFont.Bold)
+        color = self.GEAR_COLORS.get(self._gear, ACCENT_BLUE)
+        name = self.GEAR_NAMES.get(self._gear, self._gear)
+
+        # Rounded background
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(color))
+        p.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 8, 8)
+
+        # Gear name text
+        font = QFont("Monospace", 18, QFont.Bold)
         p.setFont(font)
-
-        for i, g in enumerate(gears):
-            y = i * item_h
-            rect = QRectF(4, y + 2, w - 8, item_h - 4)
-
-            if g == self._gear:
-                # Active gear: highlighted background
-                if g == "R":
-                    bg = ACCENT_RED
-                elif g == "F":
-                    bg = ACCENT_GREEN
-                else:
-                    bg = ACCENT_BLUE
-                p.setPen(Qt.NoPen)
-                p.setBrush(QBrush(bg))
-                p.drawRoundedRect(rect, 6, 6)
-                p.setPen(QColor(255, 255, 255))
-            else:
-                # Inactive: dim
-                p.setPen(Qt.NoPen)
-                p.setBrush(QBrush(BG_PANEL))
-                p.drawRoundedRect(rect, 6, 6)
-                p.setPen(TEXT_DIM)
-
-            p.setFont(font)
-            p.drawText(rect, Qt.AlignCenter, g)
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(rect, Qt.AlignCenter, name)
 
         p.end()
 
@@ -482,63 +507,308 @@ class ValueDisplay(QWidget):
         p.end()
 
 
-class ModeSelector(QWidget):
-    """Row of 4 touchscreen buttons for FarDriver speed modes 1-4."""
+class UsageGauge(QWidget):
+    """Arc gauge showing cumulative energy usage in kWh."""
 
-    mode_requested = pyqtSignal(int)  # emits 1-4
-
-    def __init__(self, parent=None):
+    def __init__(self, max_kwh=10.0, parent=None):
         super().__init__(parent)
-        self._active_mode = 1
-        self._num_modes = 4
-        self.setMinimumSize(200, 52)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setFixedHeight(56)
+        self._max_kwh = max_kwh
+        self._kwh = 0.0
+        self._cumulative_wh = 0.0
+        self.setMinimumSize(80, 80)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
-    def set_active_mode(self, mode: int):
-        self._active_mode = max(1, min(mode, self._num_modes))
-        self.update()
-
-    def _button_rects(self):
-        """Return list of (mode_num, QRectF) for each button."""
-        w = self.width()
-        h = self.height()
-        spacing = 6
-        btn_w = (w - spacing * (self._num_modes + 1)) / self._num_modes
-        rects = []
-        for i in range(self._num_modes):
-            x = spacing + i * (btn_w + spacing)
-            rects.append((i + 1, QRectF(x, 4, btn_w, h - 8)))
-        return rects
-
-    def mousePressEvent(self, event):
-        for mode, rect in self._button_rects():
-            if rect.contains(QPointF(event.x(), event.y())):
-                self.set_active_mode(mode)
-                self.mode_requested.emit(mode)
-                return
-        super().mousePressEvent(event)
+    def add_energy(self, power_w: float, dt_s: float):
+        """Accumulate energy from power reading."""
+        if dt_s > 0 and power_w > 0:
+            self._cumulative_wh += power_w * dt_s / 3600.0
+            self._kwh = self._cumulative_wh / 1000.0
+            self.update()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
 
-        font = QFont("Monospace", 14, QFont.Bold)
-        p.setFont(font)
+        size = min(self.width(), self.height())
+        cx = self.width() / 2
+        cy = self.height() / 2
+        radius = size * 0.35
+        arc_w = size * 0.05
 
-        for mode, rect in self._button_rects():
-            if mode == self._active_mode:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QBrush(ACCENT_BLUE))
-                p.drawRoundedRect(rect, 8, 8)
-                p.setPen(QColor(255, 255, 255))
-            else:
-                p.setPen(QPen(ACCENT_BLUE, 2))
-                p.setBrush(QBrush(BG_PANEL))
-                p.drawRoundedRect(rect, 8, 8)
-                p.setPen(TEXT_DIM)
+        # Color based on usage level
+        ratio = min(self._kwh / self._max_kwh, 1.0) if self._max_kwh > 0 else 0
+        if ratio < 0.5:
+            color = ACCENT_GREEN
+        elif ratio < 0.75:
+            color = ACCENT_YELLOW
+        else:
+            color = ACCENT_ORANGE
 
-            p.setFont(font)
-            p.drawText(rect, Qt.AlignCenter, str(mode))
+        # Arc background
+        arc_rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
+        start_angle = 225
+        span_angle = -270
+
+        pen = QPen(GAUGE_BG, arc_w, Qt.SolidLine, Qt.RoundCap)
+        p.setPen(pen)
+        p.drawArc(arc_rect, int(start_angle * 16), int(span_angle * 16))
+
+        # Colored arc
+        value_span = span_angle * ratio
+        pen = QPen(color, arc_w, Qt.SolidLine, Qt.RoundCap)
+        p.setPen(pen)
+        p.drawArc(arc_rect, int(start_angle * 16), int(value_span * 16))
+
+        # kWh value
+        font_val = QFont("Monospace", max(10, int(size * 0.12)), QFont.Bold)
+        p.setFont(font_val)
+        p.setPen(color)
+        if self._kwh < 10:
+            text = f"{self._kwh:.2f}"
+        else:
+            text = f"{self._kwh:.1f}"
+        p.drawText(QRectF(cx - radius, cy - size * 0.12, radius * 2, size * 0.22),
+                   Qt.AlignCenter, text)
+
+        # Label
+        font_label = QFont("Monospace", max(6, int(size * 0.07)))
+        p.setFont(font_label)
+        p.setPen(TEXT_DIM)
+        p.drawText(QRectF(cx - radius, cy + size * 0.08, radius * 2, size * 0.14),
+                   Qt.AlignCenter, "kWh")
 
         p.end()
+
+
+class TempGauge(QWidget):
+    """Small arc gauge for temperature (controller / motor)."""
+
+    def __init__(self, label="Temp", max_temp=120, parent=None):
+        super().__init__(parent)
+        self._label = label
+        self._max_temp = max_temp
+        self._temp = 0
+        self._warn = 70
+        self._crit = 85
+        self.setMinimumSize(80, 80)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def set_temp(self, temp: int):
+        self._temp = max(0, min(temp, self._max_temp))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        size = min(self.width(), self.height())
+        cx = self.width() / 2
+        cy = self.height() / 2
+        radius = size * 0.35
+        arc_w = size * 0.05
+
+        # Color based on temp
+        if self._temp >= self._crit:
+            color = ACCENT_RED
+        elif self._temp >= self._warn:
+            color = ACCENT_ORANGE
+        else:
+            color = ACCENT_GREEN
+
+        # Arc background
+        arc_rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
+        start_angle = 225
+        span_angle = -270
+
+        pen = QPen(GAUGE_BG, arc_w, Qt.SolidLine, Qt.RoundCap)
+        p.setPen(pen)
+        p.drawArc(arc_rect, int(start_angle * 16), int(span_angle * 16))
+
+        # Colored arc (value)
+        ratio = self._temp / self._max_temp if self._max_temp > 0 else 0
+        value_span = span_angle * ratio
+        pen = QPen(color, arc_w, Qt.SolidLine, Qt.RoundCap)
+        p.setPen(pen)
+        p.drawArc(arc_rect, int(start_angle * 16), int(value_span * 16))
+
+        # Temperature value
+        font_val = QFont("Monospace", max(10, int(size * 0.14)), QFont.Bold)
+        p.setFont(font_val)
+        p.setPen(color)
+        p.drawText(QRectF(cx - radius, cy - size * 0.12, radius * 2, size * 0.22),
+                   Qt.AlignCenter, f"{self._temp}\u00b0")
+
+        # Label below
+        font_label = QFont("Monospace", max(6, int(size * 0.07)))
+        p.setFont(font_label)
+        p.setPen(TEXT_DIM)
+        p.drawText(QRectF(cx - radius, cy + size * 0.08, radius * 2, size * 0.14),
+                   Qt.AlignCenter, self._label)
+
+        p.end()
+
+
+class BigSpeedDisplay(QWidget):
+    """Large speed digits with small km/h label below."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._speed = 0
+        self.setMinimumSize(120, 120)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def set_value(self, speed: int):
+        self._speed = max(0, min(speed, 999))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        w = self.width()
+        h = self.height()
+        cx = w / 2
+        cy = h / 2
+
+        # Big speed number
+        font_size = max(28, int(min(w, h) * 0.38))
+        font = QFont("Monospace", font_size, QFont.Bold)
+        p.setFont(font)
+        p.setPen(TEXT_PRIMARY)
+        speed_rect = QRectF(0, cy - font_size * 0.7, w, font_size * 1.2)
+        p.drawText(speed_rect, Qt.AlignCenter, str(self._speed))
+
+        # "km/h" label
+        label_font = QFont("Monospace", max(9, int(min(w, h) * 0.07)))
+        p.setFont(label_font)
+        p.setPen(TEXT_DIM)
+        label_rect = QRectF(0, cy + font_size * 0.45, w, 20)
+        p.drawText(label_rect, Qt.AlignCenter, "km/h")
+
+        p.end()
+
+
+class RangeDisplay(QWidget):
+    """Estimated remaining range based on average Wh/km and SOC."""
+
+    def __init__(self, battery_wh=7992.0, parent=None):
+        super().__init__(parent)
+        self._battery_wh = battery_wh
+        self._range_km = 0
+        self._avg_whkm = 0.0
+        self._cumulative_wh = 0.0
+        self._cumulative_km = 0.0
+        self._last_soc = -1
+        self.setMinimumSize(80, 60)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.setFixedHeight(70)
+
+    def update_data(self, soc: int, speed_kmh: float, power_w: float, dt_s: float):
+        """Call on each FarDriver update.
+
+        Args:
+            soc: battery SOC percentage (0-100)
+            speed_kmh: current speed (already corrected by speed factor)
+            power_w: current power consumption in watts
+            dt_s: time since last update in seconds
+        """
+        if dt_s <= 0 or speed_kmh < 1.0:
+            self._update_range(soc)
+            return
+
+        wh = power_w * dt_s / 3600.0
+        km = speed_kmh * dt_s / 3600.0
+
+        self._cumulative_wh += abs(wh)
+        self._cumulative_km += km
+
+        if self._cumulative_km > 0.05:
+            self._avg_whkm = self._cumulative_wh / self._cumulative_km
+
+        self._update_range(soc)
+
+    def _update_range(self, soc: int):
+        self._last_soc = soc
+        remaining_wh = soc / 100.0 * self._battery_wh
+        if self._avg_whkm > 0:
+            self._range_km = int(remaining_wh / self._avg_whkm)
+        else:
+            self._range_km = 0
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        w = self.width()
+        h = self.height()
+
+        font = QFont("Monospace", 20, QFont.Bold)
+        p.setFont(font)
+
+        if self._avg_whkm > 0:
+            p.setPen(ACCENT_BLUE)
+            p.drawText(QRectF(4, 0, w - 8, h), Qt.AlignVCenter | Qt.AlignCenter,
+                       f"~{self._range_km} km")
+        else:
+            p.setPen(TEXT_DIM)
+            p.drawText(QRectF(4, 0, w - 8, h), Qt.AlignVCenter | Qt.AlignCenter,
+                       "--- km")
+
+        p.end()
+
+
+class OdometerDisplay(QWidget):
+    """Shows total km (persisted) and session/trip km."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._total_km = 0.0
+        self._session_km = 0.0
+        self.setMinimumSize(200, 40)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFixedHeight(48)
+
+    def set_values(self, total_km: float, session_km: float):
+        self._total_km = total_km
+        self._session_km = session_km
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        w = self.width()
+        h = self.height()
+
+        # Background
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(BG_PANEL))
+        p.drawRoundedRect(QRectF(0, 0, w, h), 6, 6)
+
+        half_w = w / 2
+
+        # Total km (left half)
+        font_label = QFont("Monospace", 8)
+        font_val = QFont("Monospace", 13, QFont.Bold)
+
+        p.setFont(font_label)
+        p.setPen(TEXT_DIM)
+        p.drawText(QRectF(8, 2, half_w - 12, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                   "Total")
+
+        p.setFont(font_val)
+        p.setPen(TEXT_PRIMARY)
+        p.drawText(QRectF(8, 18, half_w - 12, 26), Qt.AlignLeft | Qt.AlignVCenter,
+                   f"{self._total_km:.1f} km")
+
+        # Session km (right half)
+        p.setFont(font_label)
+        p.setPen(TEXT_DIM)
+        p.drawText(QRectF(half_w + 4, 2, half_w - 12, 16),
+                   Qt.AlignLeft | Qt.AlignVCenter, "Trip")
+
+        p.setFont(font_val)
+        p.setPen(ACCENT_BLUE)
+        p.drawText(QRectF(half_w + 4, 18, half_w - 12, 26),
+                   Qt.AlignLeft | Qt.AlignVCenter, f"{self._session_km:.1f} km")

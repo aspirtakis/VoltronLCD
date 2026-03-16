@@ -39,14 +39,17 @@ FARDRIVER_CRC_POLY = 0xA001
 # --- Battery / SOC ---
 # Voltage-based SOC lookup (simple linear interpolation between points)
 # 18S Li-ion pack, 75.6V fully charged, ~54V empty
+# Realistic Li-ion discharge curve (flat in middle, steep at ends)
 SOC_VOLTAGE_TABLE = [
     (54.0, 0),    # empty (3.00V/cell)
+    (59.4, 5),    # 3.30V/cell
     (63.0, 10),   # 3.50V/cell
-    (66.6, 25),   # 3.70V/cell
-    (69.3, 40),   # 3.85V/cell
-    (72.0, 55),   # 4.00V/cell
-    (74.7, 75),   # 4.15V/cell
-    (75.6, 90),   # 4.20V/cell
+    (64.8, 20),   # 3.60V/cell
+    (66.6, 30),   # 3.70V/cell
+    (68.4, 50),   # 3.80V/cell
+    (70.2, 65),   # 3.90V/cell
+    (72.0, 80),   # 4.00V/cell
+    (73.8, 90),   # 4.10V/cell
     (75.6, 100),  # full (4.20V/cell)
 ]
 
@@ -65,6 +68,11 @@ def estimate_soc(voltage: float) -> int:
             ratio = (voltage - v_lo) / (v_hi - v_lo)
             return int(soc_lo + ratio * (soc_hi - soc_lo))
     return 0
+
+# --- Battery Capacity (for range estimation) ---
+BATTERY_CAPACITY_AH = 120       # amp-hours
+BATTERY_NOMINAL_VOLTAGE = 66.6  # volts (18S × 3.70V nominal)
+BATTERY_TOTAL_WH = BATTERY_CAPACITY_AH * BATTERY_NOMINAL_VOLTAGE  # ~7992 Wh
 
 # --- Thresholds / Warnings ---
 BATTERY_LOW_VOLTAGE = 66.0      # volts (3.67V/cell × 18S)
@@ -112,6 +120,10 @@ VOTOL_STATES = {
     6: "WAIT",
     7: "FAULT",
 }
+
+# --- Odometer ---
+ODOMETER_FILE = "/opt/voltronlcd/odometer.json"  # persisted total km
+ODOMETER_SAVE_INTERVAL_S = 30  # save every 30 seconds
 
 # --- Deploy ---
 PI_HOST = "root@192.168.1.68"

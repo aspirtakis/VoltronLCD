@@ -216,21 +216,23 @@ def parse_register(addr: int, payload: bytes, state: FarDriverData) -> bool:
         return True
 
     elif addr == 0x12:
-        # Configuration: pole pairs at offset 6-7
-        pole_pairs = struct.unpack_from('<H', payload, 6)[0]
+        # Configuration: pole pairs at offset 4 (uint8)
+        pole_pairs = payload[4]
         if pole_pairs > 0:
-            # Store for RPM calculation (recalculate on next 0xE2)
             state._pole_pairs = pole_pairs
+            log.info("FarDriver config: PolePairs=%d", pole_pairs)
         return False
 
     elif addr == 0xD0:
-        # Wheel configuration
-        state.wheel_ratio = struct.unpack_from('<H', payload, 2)[0]
-        state.wheel_radius = struct.unpack_from('<H', payload, 4)[0]
-        state.wheel_width = struct.unpack_from('<H', payload, 6)[0]
+        # Wheel configuration (individual uint8 fields + uint16 RateRatio)
+        state.wheel_ratio = payload[4]       # tire aspect ratio (e.g. 70)
+        state.wheel_radius = payload[5]      # rim size in inches (e.g. 12)
+        state.wheel_width = payload[7]       # tire width in mm (e.g. 120)
         state.rate_ratio = struct.unpack_from('<H', payload, 8)[0]
         if state.rate_ratio == 0:
             state.rate_ratio = 1
+        log.info("FarDriver wheel: Ratio=%d Radius=%d Width=%d RateRatio=%d",
+                 state.wheel_ratio, state.wheel_radius, state.wheel_width, state.rate_ratio)
         return False
 
     elif addr == 0xCA:

@@ -1,7 +1,6 @@
 """VoltronLCD entry point.
 
-Wires up decoders and dashboard, starts the Qt event loop.
-Camera view is embedded inside the Dashboard via QStackedLayout.
+Wires up the FarDriver decoder and dashboard, starts the Qt event loop.
 
 Usage (on Pi):
     python -m voltronlcd.main
@@ -13,7 +12,7 @@ import logging
 from PyQt5.QtWidgets import QApplication
 
 from voltronlcd.gui.dashboard import Dashboard
-from voltronlcd.gui.camera import CameraView
+from voltronlcd.gui.setup import SetupView
 from voltronlcd.decoders.fardriver import FarDriverDecoder
 
 logging.basicConfig(
@@ -31,36 +30,25 @@ def main():
     # Dashboard GUI (top-level frameless window)
     dashboard = Dashboard()
 
-    # Camera view (kept separate, shown/hidden on top of dashboard)
-    camera = CameraView(parent=dashboard)
-    camera.hide()
-    camera.setGeometry(dashboard.rect())
-
     # FarDriver decoder
     fardriver = FarDriverDecoder()
     fardriver.data_received.connect(dashboard.update_fardriver)
     fardriver.connection_status.connect(dashboard.update_fardriver_status)
 
-    # Mode selector buttons → FarDriver BLE write
-    dashboard.mode_requested.connect(fardriver.write_mode)
+    # Setup/calibration overlay
+    setup_view = SetupView(parent=dashboard)
+    setup_view.hide()
+    setup_view.setGeometry(dashboard.rect())
 
-    # Camera: tap to go back to dashboard
-    camera.back_requested.connect(lambda: _show_dashboard(camera))
+    dashboard.setup_requested.connect(
+        lambda: _show_setup(setup_view, dashboard)
+    )
+    setup_view.back_requested.connect(lambda: setup_view.hide())
+    setup_view.factor_changed.connect(dashboard.set_speed_factor)
 
-    # Auto-switch to camera on reverse gear
-    _last_gear = {"value": "N"}
-
+    # Feed live data to setup view for preview
     def on_fardriver_data(data):
-        camera.set_overlay(
-            voltage=data.voltage,
-            soc=data.soc,
-            speed=int(data.speed_kmh),
-        )
-        if data.gear == "R" and _last_gear["value"] != "R":
-            _show_camera(camera, dashboard)
-        elif data.gear != "R" and _last_gear["value"] == "R":
-            _show_dashboard(camera)
-        _last_gear["value"] = data.gear
+        setup_view.set_live_data(data.speed_kmh, data.rpm)
 
     fardriver.data_received.connect(on_fardriver_data)
 
@@ -77,23 +65,16 @@ def main():
     # Cleanup
     log.info("Shutting down...")
     fardriver.stop()
-    camera.stop_capture()
     fardriver.wait(2000)
 
     sys.exit(exit_code)
 
 
-def _show_camera(camera, dashboard):
-    """Show camera overlay on top of dashboard."""
-    camera.setGeometry(0, 0, dashboard.width(), dashboard.height())
-    camera.raise_()
-    camera.show()
-
-
-def _show_dashboard(camera):
-    """Hide camera, return to dashboard."""
-    camera.hide()
-    camera.stop_capture()
+def _show_setup(setup_view, dashboard):
+    """Show setup overlay on top of dashboard."""
+    setup_view.setGeometry(0, 0, dashboard.width(), dashboard.height())
+    setup_view.raise_()
+    setup_view.show()
 
 
 if __name__ == "__main__":
