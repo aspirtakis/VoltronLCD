@@ -81,8 +81,8 @@ TEMP_WARNING = 70               # celsius
 TEMP_CRITICAL = 85
 
 # --- Display ---
-SCREEN_WIDTH = 800
-SCREEN_HEIGHT = 480
+SCREEN_WIDTH = 480
+SCREEN_HEIGHT = 320
 REFRESH_RATE_MS = 200
 
 # --- Camera ---

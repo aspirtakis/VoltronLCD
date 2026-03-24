@@ -31,7 +31,7 @@ TRACK_H = 12
 # Factor range: 0.30 to 3.00
 FACTOR_MIN = 0.30
 FACTOR_MAX = 3.00
-FACTOR_DEFAULT = 1.00
+FACTOR_DEFAULT = 0.39
 
 
 def load_calibration() -> float:
